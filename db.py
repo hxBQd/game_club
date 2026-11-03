@@ -1,13 +1,11 @@
 """Слой доступа к данным: единственное место, где есть соединение с СУБД.
 
-Все запросы используют параметры «?» и обычный SQL, поэтому один и тот же код работает
-и с SQL Server (pyodbc), и с демо-базой SQLite.
+Все запросы используют параметры «?» (SQL Server через pyodbc).
 """
 from __future__ import annotations
 
 import datetime as dt
 import re
-import sqlite3
 
 import config
 
@@ -16,17 +14,6 @@ _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 class DatabaseError(Exception):
     """Понятная пользователю ошибка работы с базой."""
-
-
-def _to_param(v):
-    if config.DEMO:
-        if isinstance(v, dt.datetime):
-            return v.date().isoformat()
-        if isinstance(v, dt.date):
-            return v.isoformat()
-        if isinstance(v, bool):
-            return int(v)
-    return v
 
 
 def _from_db(v):
@@ -44,11 +31,6 @@ class Database:
     # ---- соединение ----------------------------------------------------------------
     def connect(self):
         if self._conn is not None:
-            return
-        if config.DEMO:
-            from demo_data import ensure_demo_db
-            ensure_demo_db(config.DEMO_DB_PATH)
-            self._conn = sqlite3.connect(config.DEMO_DB_PATH)
             return
         try:
             import pyodbc
@@ -84,7 +66,7 @@ class Database:
         self.connect()
         try:
             cur = self._conn.cursor()
-            cur.execute(sql, tuple(_to_param(p) for p in params))
+            cur.execute(sql, tuple(params))
             names = [d[0] for d in cur.description]
             rows = [{n: _from_db(v) for n, v in zip(names, r)} for r in cur.fetchall()]
             cur.close()
@@ -99,7 +81,7 @@ class Database:
         try:
             cur = self._conn.cursor()
             for sql, params in ops:
-                cur.execute(sql, tuple(_to_param(p) for p in params))
+                cur.execute(sql, tuple(params))
             self._conn.commit()
             cur.close()
         except Exception as e:
@@ -116,7 +98,7 @@ class Database:
             cur = self._conn.cursor()
             n = 0
             for params in seq:
-                cur.execute(sql, tuple(_to_param(p) for p in params))
+                cur.execute(sql, tuple(params))
                 n += 1
             self._conn.commit()
             cur.close()

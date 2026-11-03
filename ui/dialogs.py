@@ -54,8 +54,15 @@ class GameDialog(tk.Toplevel):
             info.pack(side="left", anchor="n")
             label(info, f"Взята: {rental['rental_date']:%d.%m.%Y}", 11, T.TEXT).pack(anchor="w")
             label(info, f"Состояние: {services.COND_SINGLE.get(rental['condition_status'], '—')}", 11, T.MUTED).pack(anchor="w", pady=2)
-            label(info, f"Вернуть до: {due:%d.%m.%Y}" if due else "Подписка истекла — верните игру",
-                  11, T.TEXT if due else T.RED).pack(anchor="w")
+            late = rental.get("days_left")
+            if not due:
+                due_txt, due_col = "Срок возврата не указан — верните игру", T.RED
+            elif late is not None and late < 0:
+                due_txt = f"Вернуть до: {due:%d.%m.%Y} — просрочено на {-late} дн."
+                due_col = T.RED
+            else:
+                due_txt, due_col = f"Вернуть до: {due:%d.%m.%Y}", T.TEXT
+            label(info, due_txt, 11, due_col, bold=due_col == T.RED).pack(anchor="w")
             ShelfDiagram(body, rental["bookcase"], rental["shelf_number"], rental["row_no"]).pack(anchor="w", pady=(14, 0))
         else:
             label(body, "Экземпляры на полке", 12, T.GOLD, bold=True, head=True).pack(anchor="w", pady=(20, 6))

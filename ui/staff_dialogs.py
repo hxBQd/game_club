@@ -116,10 +116,12 @@ class CopyDialog(ModalDialog):
 
 # ================================================================ участники турнира
 class ParticipantsDialog(ModalDialog):
-    """Состав турнира: добавить участника, назначить место, убрать. Закрытие -> on_close (обновить таблицу турниров)."""
-    def __init__(self, parent, db, tournament: dict, participants: list[dict], editable=True, on_close=None):
+    """Состав турнира: добавить участника, назначить место, убрать. Закрытие -> on_close (обновить таблицу турниров).
+    editable — показывать ли кнопки правки (решает страница по permissions 'participants_edit'); сами сервисы
+    всё равно проверяют право по session. Заполненность «записано из мест» — счётчик и полоса над таблицей."""
+    def __init__(self, parent, db, session, tournament: dict, participants: list[dict], editable=True, on_close=None):
         super().__init__(parent, "Участники турнира", bg=T.BG)
-        self.db, self.t, self._on_close = db, tournament, on_close
+        self.db, self.session, self.t, self._on_close = db, session, tournament, on_close
         body = tk.Frame(self, bg=T.BG, padx=22, pady=18)
         body.pack(fill="both", expand=True)
         label(body, tournament["game_title"], 22, T.GOLD, head=True, bold=True).pack(anchor="w")
@@ -135,6 +137,8 @@ class ParticipantsDialog(ModalDialog):
             Btn(bar, "Назначить место", self.place, kind="ghost", padx=14, pady=7, size=10).pack(side="left", padx=(0, 8))
             Btn(bar, "Убрать из турнира", self.remove, kind="danger", padx=14, pady=7, size=10).pack(side="left")
         self.counter.pack(side="right")
+        self.fill = ProgressBar(body, height=10)
+        self.fill.pack(fill="x", pady=(0, 10))
 
         cols = [num_col("place", "Место", 80), num_col("member_id", "ID", 60),
                 Col("full_name", "ФИО", 240, stretch=True),
@@ -159,7 +163,11 @@ class ParticipantsDialog(ModalDialog):
 
     def _show_rows(self, rows):
         self.table.set_rows(rows)
-        self.counter.config(text=f"Записано: {len(rows)} из {self.t['max_participants']}")
+        n, cap = len(rows), int(self.t["max_participants"])
+        full = n >= cap
+        self.counter.config(text=f"Записано: {n} из {cap}" + ("  ·  мест нет" if full else f"  ·  свободно {cap - n}"),
+                            fg=T.EMBER if full else T.TEXT)
+        self.fill.set(min(1.0, n / cap) if cap else 0.0, T.EMBER if full else T.GOLD)
 
     def _reload(self):
         try:
@@ -189,10 +197,14 @@ class ParticipantsDialog(ModalDialog):
         except DatabaseError as e:
             messagebox.showerror("Ошибка базы данных", str(e), parent=self)
             return
+        if len(have) >= int(self.t["max_participants"]):
+            messagebox.showinfo("Мест нет", f"Записано {len(have)} из {self.t['max_participants']}. "
+                                            "Увеличьте максимум участников в карточке турнира.", parent=self)
+            return
         m = pick_row(self, "Добавить участника в турнир", member_cols(), rows,
                      "Найдите участника фильтрами по любому столбцу")
         if m:
-            self._attempt(S.add_participant, self.db, self.t["tournament_id"], m["member_id"])
+            self._attempt(S.add_participant, self.db, self.session, self.t["tournament_id"], m["member_id"])
 
     def place(self):
         row = self._selected()
@@ -200,10 +212,15 @@ class ParticipantsDialog(ModalDialog):
             return
         FormDialog(self, "Место в турнире", [Field("place", "Место", "int", row["place"], required=False,
                                                    hint="Пусто — снять место. Места не повторяются.")],
-                   lambda v, d: S.set_place(self.db, self.t["tournament_id"], row["member_id"], v["place"]),
+                   lambda v, d: S.set_place(self.db, self.session, self.t["tournament_id"], row["member_id"], v["place"]),
                    subtitle=row["full_name"], on_done=self._reload)
 
     def remove(self):
         row = self._selected()
-        if row and messagebox.askyesno("Убрать из турнира", f"Убрать «{row['full_name']}» из турнира?", parent=self):
-            self._attempt(S.remove_participant, self.db, self.t["tournament_id"], row["member_id"])
+        if row is None:
+            return
+        text = f"Убрать «{row['full_name']}» из турнира?"
+        if row["place"]:
+            text += f"\n\nЕго место ({row['place']}) освободится."
+        if messagebox.askyesno("Убрать из турнира", text, parent=self):
+            self._attempt(S.remove_participant, self.db, self.session, self.t["tournament_id"], row["member_id"])

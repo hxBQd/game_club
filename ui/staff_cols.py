@@ -20,6 +20,14 @@ def date_col(key, title, width=100) -> Col:
                sort=lambda r: r[key])
 
 
+def fill_col(key="participants", max_key="max_participants", title="Записано / мест", width=130) -> Col:
+    """Заполненность турнира «записано / мест всего»; сортировка — по доле заполнения, фильтр — по тексту."""
+    def text(r):
+        return f"{r[key]} / {r[max_key]}"
+    return Col(key, title, width, "center", display=text, tokens=lambda r: {text(r)},
+               sort=lambda r: (r[key] / r[max_key] if r[max_key] else 0, r[max_key]))
+
+
 def stars_col(key="complexity", title="Сложность", width=100) -> Col:
     return Col(key, title, width, "center", display=lambda r: stars(r[key]),
                tokens=lambda r: {str(r[key])}, label=lambda t: f"{t} из 5  {stars(int(t))}")

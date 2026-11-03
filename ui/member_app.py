@@ -1,4 +1,6 @@
-"""Интерфейс участника клуба: боковое меню и четыре раздела (только просмотр)."""
+"""Интерфейс участника клуба: боковое меню и четыре раздела (только просмотр).
+
+«Каталог на полке» и «Мои турниры» фильтруются запросом к БД (services.search_*), а не в памяти."""
 from __future__ import annotations
 
 import datetime as dt
@@ -8,7 +10,8 @@ import services
 from db import DatabaseError
 from ui import theme as T
 from ui.dialogs import GameDialog
-from ui.widgets import (Btn, Col, FilterableTable, ProgressBar, Tile, card, draw_die, enable_mousewheel,
+from ui.filter_bar import FilterBar, ResultTable
+from ui.widgets import (Btn, ProgressBar, Tile, card, draw_die, enable_mousewheel,
                         fmt_players, label, page_header, stars)
 
 PAD = 24
@@ -17,7 +20,7 @@ PAD = 24
 # ============================================================ каркас
 class MemberApp(tk.Frame):
     NAV = [("dashboard", "Мой кабинет", "◆"), ("games", "Мои игры", "♜"),
-           ("catalog", "Каталог игр", "☰"), ("tournaments", "Мои турниры", "★")]
+           ("catalog", "Каталог на полке", "☰"), ("tournaments", "Мои турниры", "★")]
 
     def __init__(self, app, db, session):
         super().__init__(app, bg=T.BG)
@@ -94,7 +97,7 @@ class MemberApp(tk.Frame):
         it["bar"].config(bg=T.GOLD)
         it["paint"](T.PANEL, T.GOLD)
         try:
-            self.profile = services.get_member_profile(self.db, self.session.user_id)
+            self.profile = services.get_member_profile(self.db, self.session.member_id)
             self.pages[key].refresh()
         except DatabaseError as e:
             self.app.show_db_error(str(e))
@@ -171,7 +174,7 @@ class DashboardPage(tk.Frame):
             self.plan.config(text="expired", fg=T.RED)
             self.badge.config(text="● ИСТЕКЛА", bg="#4a2119", fg=T.RED)
             self.bar.set(0)
-            self.left_txt.config(text="Подписка закончилась. Для продления обратитесь к администратору клуба.", fg=T.RED)
+            self.left_txt.config(text="Подписка истекла. Для продления обратитесь к администратору клуба.", fg=T.RED)
             self.fact_lbls["Длительность"].config(text="∞ дней")
         self.fact_lbls["Цена"].config(text=f"{s['price']:g} ₽")
         self.fact_lbls["Максимум игр на руках"].config(text=str(s["max_rentals"]))
@@ -227,8 +230,9 @@ class MyGamesPage(tk.Frame):
             if i < taken:
                 self.slots.create_text(x + 14, 17, text="♜", fill="#fff6e0", font=T.F(11))
         self.slots.config(width=max(60, total * 34 + 4))
-        if limit == 0 and taken == 0:
-            self.sum_txt.config(text="Подписка не активна — взять игры нельзя", fg=T.RED)
+        if not s["active"]:
+            tail = f"; на руках ещё {taken}" if taken else ""
+            self.sum_txt.config(text="Подписка истекла — новые игры взять нельзя" + tail, fg=T.RED)
         else:
             self.sum_txt.config(text=f"Взято: {taken} из {limit}   ·   можно взять ещё: {free}",
                                 fg=T.TEXT if free else T.EMBER)
@@ -254,14 +258,22 @@ class MyGamesPage(tk.Frame):
         title.pack(anchor="w")
         label(body, f"{r['publisher'] or '—'}  ·  {fmt_players(r['min_players'], r['max_players'])} игроков  ·  "
                     f"{r['avg_duration_min'] or '—'} мин  ·  {stars(r['complexity'])}", 10, T.MUTED).pack(anchor="w", pady=(3, 0))
+        dl = r["days_left"]
+        due_txt = f"Срок возврата: {r['due_date']:%d.%m.%Y}"
+        if dl < 0:
+            due_txt += f"  ·  просрочено на {-dl} {services.plural(-dl, ('день', 'дня', 'дней'))}"
+        elif dl == 0:
+            due_txt += "  ·  вернуть нужно сегодня"
+        else:
+            due_txt += f"  ·  осталось {dl} {services.plural(dl, ('день', 'дня', 'дней'))}"
+        label(body, due_txt, 11, T.RED if dl < 0 else T.EMBER if dl <= 3 else T.TEXT, bold=dl <= 3).pack(anchor="w", pady=(6, 0))
         right = tk.Frame(c, bg=T.PANEL)
         right.pack(side="right", padx=20)
         label(right, "ВЕРНУТЬ НА ПОЛКУ", 8, T.DIM, bold=True).pack(anchor="e")
         label(right, r["place"], 12, T.TEXT, bold=True).pack(anchor="e")
         label(right, f"взята {r['rental_date']:%d.%m.%Y}", 9, T.MUTED).pack(anchor="e")
 
-        due = self.o.profile["sub"]["end_date"]
-        open_ = lambda e=None: GameDialog(self.o, r, rental=r, due=due)
+        open_ = lambda e=None: GameDialog(self.o, r, rental=r, due=r["due_date"])
 
         def tint(bg):
             for w in (c, body, right, *body.winfo_children(), *right.winfo_children()):
@@ -275,61 +287,104 @@ class MyGamesPage(tk.Frame):
             w.config(cursor="hand2")
 
 
-# ============================================================ каталог
+# ============================================================ каталог на полке
 class CatalogPage(tk.Frame):
+    """Экземпляры с is_on_shelf = 1; фильтры уходят параметрами в services.search_shelf_copies."""
     def __init__(self, owner: MemberApp):
         super().__init__(owner.content, bg=T.BG)
         self.o = owner
-        page_header(self, "Каталог игр", "Игры со свободными копиями на полках. Фильтры работают как в таблице Excel.").pack(fill="x")
+        page_header(self, "Каталог на полке",
+                    "Свободные экземпляры. Задайте условия и нажмите «Найти» (или Enter).").pack(fill="x")
+        self.bar = FilterBar(self, self._click)
+        self.bar.pack(fill="x", pady=(14, 0))
+        self.bar.add_entry("title", "Название", 24)
+        self.bar.add_entry("players", "Число игроков", 10)
+        self.bar.add_entry("dur_from", "Время от, мин", 10)
+        self.bar.add_entry("dur_to", "Время до, мин", 10)
+        self.bar.add_combo("complexity", "Сложность",
+                           [("", "Любая")] + [(str(i), f"{i} из 5  {stars(i)}") for i in range(1, 6)], 20)
+        self.bar.add_combo("category", "Категория", [("", "Любая")], 24)
+        self.bar.add_combo("condition", "Состояние экземпляра",
+                           [("", "Любое")] + [(c, f"{services.COND_SINGLE[c]} ({c})") for c in services.COND_ORDER], 24)
         cols = [
-            Col("title", "Название", 170, stretch=True),
-            Col("publisher", "Издатель", 120, stretch=True),
-            Col("min_players", "Игроков от", 112, "center", sort=lambda r: r["min_players"],
-                tokens=lambda r: {str(r["min_players"])}),
-            Col("max_players", "до", 56, "center", sort=lambda r: r["max_players"],
-                tokens=lambda r: {str(r["max_players"])}),
-            Col("avg_duration_min", "Время, мин", 118, "center", sort=lambda r: r["avg_duration_min"] or 0,
-                display=lambda r: str(r["avg_duration_min"] or "—"), tokens=lambda r: {str(r["avg_duration_min"] or "—")}),
-            Col("complexity", "Сложность", 112, "center", display=lambda r: stars(r["complexity"]),
-                tokens=lambda r: {str(r["complexity"])}, label=lambda t: f"{t} из 5  {stars(int(t))}"),
-            Col("copies", "Копий", 80, "center", sort=lambda r: r["copies"], tokens=lambda r: {str(r["copies"])}),
-            Col("conditions_text", "Состояние копий", 166, stretch=True,
-                tokens=lambda r: set(r["conditions"]),
-                label=lambda t: f"{services.COND_PLURAL[t]}  ({t})",
-                sort=lambda r: r["conditions_text"]),
+            ("Название", 170, "w", True, lambda r: r["title"]),
+            ("Издатель", 110, "w", True, lambda r: r["publisher"] or "—"),
+            ("Игроков", 80, "center", False, lambda r: fmt_players(r["min_players"], r["max_players"])),
+            ("Время, мин", 96, "center", False, lambda r: str(r["avg_duration_min"] or "—")),
+            ("Сложность", 100, "center", False, lambda r: stars(r["complexity"])),
+            ("Категории", 150, "w", True, lambda r: r["categories_text"]),
+            ("Состояние", 110, "center", False, lambda r: r["condition_text"]),
+            ("Позиция хранения", 210, "w", False, lambda r: r["place"]),
         ]
-        self.table = FilterableTable(self, cols, on_open=lambda g: GameDialog(self.o, g),
-                                     hint="Двойной клик по строке — карточка игры")
-        self.table.pack(fill="both", expand=True, pady=(14, 0))
+        self.table = ResultTable(self, cols)
+        self.table.pack(fill="both", expand=True, pady=(6, 0))
 
     def refresh(self):
-        self.table.set_rows(services.get_catalog(self.o.db))
+        cats = services.get_categories(self.o.db)
+        self.bar.set_options("category", [("", "Любая")] + [(str(c["category_id"]), c["name"]) for c in cats])
+        self._search()
+
+    def _click(self):
+        try:
+            self._search()
+        except DatabaseError as e:
+            self.o.app.show_db_error(str(e))
+
+    def _search(self):
+        try:
+            rows = services.search_shelf_copies(self.o.db, self.bar.values())
+        except services.FilterError as e:
+            self.bar.show_error(str(e))
+            return
+        self.bar.show_error("")
+        self.table.set_rows(rows, "Экземпляров на полке")
 
 
 # ============================================================ турниры
 class TournamentsPage(tk.Frame):
+    """Прошедшие турниры участника; фильтры — параметры services.search_member_tournaments."""
+    PLACE_OPTIONS = [("", "Любое"), ("1", "1 место"), ("2", "2 место"), ("3", "3 место"),
+                     ("prize", "Призовые (1–3)"), ("rest", "4 место и ниже"), ("none", "Место не записано")]
+
     def __init__(self, owner: MemberApp):
         super().__init__(owner.content, bg=T.BG)
         self.o = owner
         page_header(self, "Мои турниры", "Прошедшие турниры, в которых вы участвовали.").pack(fill="x")
+        self.bar = FilterBar(self, self._click)
+        self.bar.pack(fill="x", pady=(14, 0))
+        self.bar.add_combo("game", "Игра", [("", "Любая")], 28)
+        self.bar.add_entry("date_from", "Дата с (дд.мм.гггг)", 14)
+        self.bar.add_entry("date_to", "Дата по (дд.мм.гггг)", 14)
+        self.bar.add_combo("place", "Занятое место", self.PLACE_OPTIONS, 20)
         cols = [
-            Col("game_title", "Игра", 210, stretch=True),
-            Col("event_date", "Дата", 110, "center", display=lambda r: f"{r['event_date']:%d.%m.%Y}",
-                tokens=lambda r: {r["event_date"].isoformat()},
-                label=lambda t: f"{t[8:10]}.{t[5:7]}.{t[:4]}"),
-            Col("location", "Расположение", 210, stretch=True, display=lambda r: r["location"] or "—"),
-            Col("max_participants", "Макс. участников", 164, "center", sort=lambda r: r["max_participants"],
-                tokens=lambda r: {str(r["max_participants"])}),
-            Col("real_participants", "Участвовало", 124, "center", sort=lambda r: r["real_participants"],
-                tokens=lambda r: {str(r["real_participants"])}),
-            Col("place", "Моё место", 112, "center", sort=lambda r: r["place"] or 9999,
-                display=lambda r: f"{r['place']}" if r["place"] else "—",
-                tokens=lambda r: {str(r["place"]) if r["place"] else "—"}),
+            ("Игра", 210, "w", True, lambda r: r["game_title"]),
+            ("Дата", 110, "center", False, lambda r: f"{r['event_date']:%d.%m.%Y}"),
+            ("Расположение", 210, "w", True, lambda r: r["location"] or "—"),
+            ("Макс. участников", 150, "center", False, lambda r: str(r["max_participants"])),
+            ("Участвовало", 120, "center", False, lambda r: str(r["real_participants"])),
+            ("Моё место", 110, "center", False, lambda r: str(r["place"]) if r["place"] else "—"),
         ]
         styles = {"p1": {"foreground": T.GOLD_HI}, "p2": {"foreground": "#d5d0c4"}, "p3": {"foreground": "#d99a62"}}
-        self.table = FilterableTable(self, cols, row_tag=lambda r: f"p{r['place']}" if r["place"] in (1, 2, 3) else None,
-                                     tag_styles=styles, hint="Золото, серебро и бронза — призовые места")
-        self.table.pack(fill="both", expand=True, pady=(14, 0))
+        self.table = ResultTable(self, cols, row_tag=lambda r: f"p{r['place']}" if r["place"] in (1, 2, 3) else None,
+                                 tag_styles=styles)
+        self.table.pack(fill="both", expand=True, pady=(6, 0))
 
     def refresh(self):
-        self.table.set_rows(services.get_member_tournaments(self.o.db, self.o.profile["member_id"]))
+        games = services.get_member_tournament_games(self.o.db, self.o.profile["member_id"])
+        self.bar.set_options("game", [("", "Любая")] + [(str(g["game_id"]), g["title"]) for g in games])
+        self._search()
+
+    def _click(self):
+        try:
+            self._search()
+        except DatabaseError as e:
+            self.o.app.show_db_error(str(e))
+
+    def _search(self):
+        try:
+            rows = services.search_member_tournaments(self.o.db, self.o.profile["member_id"], self.bar.values())
+        except services.FilterError as e:
+            self.bar.show_error(str(e))
+            return
+        self.bar.show_error("")
+        self.table.set_rows(rows, "Турниров")

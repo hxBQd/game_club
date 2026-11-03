@@ -160,7 +160,7 @@ class FormDialog(ModalDialog):
         if kind == "date":
             return fmt_date(v)
         if kind == "float":
-            return f"{v:g}"
+            return f"{v:.12g}"          # не «:g»: он режет до 6 цифр (12345.67 -> «12345.7») и портит цену при правке
         return str(v)
 
     # ---- доступ для обработчиков

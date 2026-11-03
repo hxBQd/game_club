@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections import Counter
 from dataclasses import dataclass
 
@@ -166,10 +167,12 @@ def get_member_profile(db: Database, member_id: int, today: dt.date | None = Non
     return prof
 
 
-def get_member_rentals(db: Database, member_id: int) -> list[dict]:
-    """Игры, которые сейчас на руках (аренда без даты возврата)."""
+def get_member_rentals(db: Database, member_id: int, today: dt.date | None = None) -> list[dict]:
+    """Игры, которые сейчас на руках (аренда без даты возврата).
+    Для каждой: due_date (срок возврата), days_left (дней до срока, <0 — просрочено), overdue."""
+    today = today or dt.date.today()
     rows = db.query(
-        "SELECT r.rental_id, r.rental_date, c.copy_id, c.condition_status, "
+        "SELECT r.rental_id, r.rental_date, r.due_date, c.copy_id, c.condition_status, "
         "g.game_id, g.title, g.publisher, g.min_players, g.max_players, "
         "g.avg_duration_min, g.complexity, "
         "s.bookcase, s.shelf_number, s.[row_number] AS row_no "
@@ -181,6 +184,8 @@ def get_member_rentals(db: Database, member_id: int) -> list[dict]:
         "ORDER BY r.rental_date DESC, g.title", (member_id,))
     for r in rows:
         r["place"] = f"Шкаф {r['bookcase']} · Полка {r['shelf_number']} · Ряд {r['row_no']}"
+        r["days_left"] = (r["due_date"] - today).days
+        r["overdue"] = r["days_left"] < 0
     return rows
 
 
@@ -207,16 +212,187 @@ def get_catalog(db: Database) -> list[dict]:
     return out
 
 
-def get_member_tournaments(db: Database, member_id: int, today: dt.date | None = None) -> list[dict]:
-    """Прошедшие турниры участника. Реальное число участников считается по данным."""
+# ---------------------------------------------------------------- фильтры кабинета участника
+class FilterError(ValueError):
+    """Некорректное значение в поле фильтра; текст можно показывать пользователю."""
+
+
+def _int_filter(text, caption: str, lo: int, hi: int) -> int | None:
+    t = str(text or "").strip()
+    if not t:
+        return None
+    if not re.fullmatch(r"[0-9]+", t):
+        raise FilterError(
+            f"«{caption}»: введите целое число. допустимо от {lo} до {hi}."
+        )
+    n = int(t)
+    if not lo <= n <= hi:
+        raise FilterError(f"«{caption}»: допустимо от {lo} до {hi}.")
+    return n
+
+
+def _date_filter(text, caption: str) -> dt.date | None:
+    t = str(text or "").strip()
+    if not t:
+        return None
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            d = dt.datetime.strptime(t, fmt).date()
+        except ValueError:
+            continue
+        if d.year >= 1900:
+            return d
+        break
+    raise FilterError(f"«{caption}»: введите дату в формате дд.мм.гггг.")
+
+
+def _like_pattern(text: str) -> str:
+    """«%текст%» с экранированием \\ % _ [ (в запросе стоит ESCAPE '\\')."""
+    for ch in ("\\", "%", "_", "["):
+        text = text.replace(ch, "\\" + ch)
+    return f"%{text}%"
+
+
+def get_categories(db: Database) -> list[dict]:
+    """Категории игр для выпадающего списка фильтра."""
+    return db.query("SELECT category_id, name FROM CATEGORIES ORDER BY name")
+
+
+def search_shelf_copies(db: Database, f: dict | None = None) -> list[dict]:
+    """Экземпляры на полке (COPIES.is_on_shelf = 1) с фильтрами и позицией хранения.
+
+    f — «сырые» значения полей формы (строки; пустое = фильтр не задан):
+      title      часть названия (поиск без учёта регистра зависит от сортировки БД)
+      players    число игроков: игра подходит, если min_players <= N <= max_players
+      dur_from, dur_to   среднее время партии, мин (границы включительно)
+      complexity 1..5 (точное значение)
+      category   CATEGORIES.category_id
+      condition  new | good | worn | damaged
+    Текст запроса собирается только из фиксированных фрагментов, значения идут параметрами «?».
+    Неверное значение -> FilterError."""
+    f = f or {}
+    title = str(f.get("title") or "").strip()
+    players = _int_filter(f.get("players"), "Число игроков", 1, 99)
+    dur_from = _int_filter(f.get("dur_from"), "Время от", 1, 32767)
+    dur_to = _int_filter(f.get("dur_to"), "Время до", 1, 32767)
+    complexity = _int_filter(f.get("complexity"), "Сложность", 1, 5)
+    category = _int_filter(f.get("category"), "Категория", 1, 2_147_483_647)
+    condition = str(f.get("condition") or "").strip()
+    if condition and condition not in COND_ORDER:
+        raise FilterError("«Состояние»: неизвестное значение.")
+    if dur_from is not None and dur_to is not None and dur_from > dur_to:
+        raise FilterError("«Время»: значение «от» больше значения «до».")
+
+    where, params = ["c.is_on_shelf = 1"], []
+    if title:
+        where.append("g.title LIKE ? ESCAPE '\\'")
+        params.append(_like_pattern(title))
+    if players is not None:
+        where.append("g.min_players <= ? AND g.max_players >= ?")
+        params += [players, players]
+    if dur_from is not None:
+        where.append("g.avg_duration_min >= ?")
+        params.append(dur_from)
+    if dur_to is not None:
+        where.append("g.avg_duration_min <= ?")
+        params.append(dur_to)
+    if complexity is not None:
+        where.append("g.complexity = ?")
+        params.append(complexity)
+    if category is not None:
+        where.append("EXISTS (SELECT 1 FROM GAME_CATEGORIES gc "
+                     "WHERE gc.game_id = g.game_id AND gc.category_id = ?)")
+        params.append(category)
+    if condition:
+        where.append("c.condition_status = ?")
+        params.append(condition)
+
+    rows = db.query(
+        "SELECT c.copy_id, c.condition_status, g.game_id, g.title, g.publisher, "
+        "g.min_players, g.max_players, g.avg_duration_min, g.complexity, "
+        "s.bookcase, s.shelf_number, s.[row_number] AS row_no "
+        "FROM COPIES c "
+        "JOIN GAMES g ON g.game_id = c.game_id "
+        "LEFT JOIN SHELVES s ON s.shelf_id = c.shelf_id "
+        "WHERE " + " AND ".join(where) + " "
+        "ORDER BY g.title, s.bookcase, s.shelf_number, s.[row_number], c.copy_id", params)
+    if not rows:
+        return rows
+    cats: dict[int, list[str]] = {}
+    for r in db.query("SELECT gc.game_id, cat.name FROM GAME_CATEGORIES gc "
+                      "JOIN CATEGORIES cat ON cat.category_id = gc.category_id ORDER BY cat.name"):
+        cats.setdefault(r["game_id"], []).append(r["name"])
+    for r in rows:
+        r["categories_text"] = ", ".join(cats.get(r["game_id"], [])) or "—"
+        r["condition_text"] = COND_SINGLE.get(r["condition_status"], r["condition_status"])
+        r["place"] = (f"Шкаф {r['bookcase']} · Полка {r['shelf_number']} · Ряд {r['row_no']}"
+                      if r["bookcase"] is not None else "—")
+    return rows
+
+
+def get_member_tournament_games(db: Database, member_id: int,
+                                today: dt.date | None = None) -> list[dict]:
+    """Игры, в турнирах по которым участвовал участник (для списка фильтра)."""
     today = today or dt.date.today()
     return db.query(
+        "SELECT DISTINCT g.game_id, g.title FROM TOURNAMENT_PARTICIPANTS tp "
+        "JOIN TOURNAMENTS t ON t.tournament_id = tp.tournament_id "
+        "JOIN GAMES g ON g.game_id = t.game_id "
+        "WHERE tp.member_id = ? AND t.event_date <= ? ORDER BY g.title", (member_id, today))
+
+
+def search_member_tournaments(db: Database, member_id: int, f: dict | None = None,
+                              today: dt.date | None = None) -> list[dict]:
+    """Прошедшие турниры участника с занятым местом; f — «сырые» значения полей формы:
+      game       GAMES.game_id
+      date_from, date_to   дата турнира (дд.мм.гггг), границы включительно
+      place      число (точное место) | prize (1–3) | rest (4 и ниже) | none (место не записано)
+    Реальное число участников считается по данным. Неверное значение -> FilterError."""
+    today = today or dt.date.today()
+    f = f or {}
+    game = _int_filter(f.get("game"), "Игра", 1, 2_147_483_647)
+    d_from = _date_filter(f.get("date_from"), "Дата с")
+    d_to = _date_filter(f.get("date_to"), "Дата по")
+    if d_from and d_to and d_from > d_to:
+        raise FilterError("«Дата»: начало диапазона позже его конца.")
+    place = str(f.get("place") or "").strip()
+    place_n = None if place in ("", "prize", "rest", "none") else _int_filter(place, "Место", 1, 32767)
+    if place not in ("", "prize", "rest", "none") and place_n is None:
+        raise FilterError("«Место»: неизвестное значение.")
+
+    where, params = ["tp.member_id = ?", "t.event_date <= ?"], [member_id, today]
+    if game is not None:
+        where.append("t.game_id = ?")
+        params.append(game)
+    if d_from:
+        where.append("t.event_date >= ?")
+        params.append(d_from)
+    if d_to:
+        where.append("t.event_date <= ?")
+        params.append(d_to)
+    if place == "prize":
+        where.append("tp.place BETWEEN ? AND ?")
+        params += [1, 3]
+    elif place == "rest":
+        where.append("tp.place > ?")
+        params.append(3)
+    elif place == "none":
+        where.append("tp.place IS NULL")
+    elif place_n is not None:
+        where.append("tp.place = ?")
+        params.append(place_n)
+    return db.query(
         "SELECT t.tournament_id, t.event_date, t.location, t.max_participants, "
-        "g.title AS game_title, tp.place, "
+        "g.game_id, g.title AS game_title, tp.place, "
         "(SELECT COUNT(*) FROM TOURNAMENT_PARTICIPANTS x "
         " WHERE x.tournament_id = t.tournament_id) AS real_participants "
         "FROM TOURNAMENT_PARTICIPANTS tp "
         "JOIN TOURNAMENTS t ON t.tournament_id = tp.tournament_id "
         "JOIN GAMES g ON g.game_id = t.game_id "
-        "WHERE tp.member_id = ? AND t.event_date <= ? "
-        "ORDER BY t.event_date DESC", (member_id, today))
+        "WHERE " + " AND ".join(where) + " "
+        "ORDER BY t.event_date DESC, g.title", params)
+
+
+def get_member_tournaments(db: Database, member_id: int, today: dt.date | None = None) -> list[dict]:
+    """Все прошедшие турниры участника без фильтров (Обзор)."""
+    return search_member_tournaments(db, member_id, None, today)

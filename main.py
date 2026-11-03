@@ -1,10 +1,4 @@
-"""Точка входа: python main.py [--demo]"""
-import sys
-
-if "--demo" in sys.argv:
-    import config
-    config.DEMO = True
-
+"""Точка входа: python main.py"""
 import tkinter as tk
 from tkinter import messagebox
 
@@ -47,7 +41,7 @@ class App(tk.Tk):
         frame.pack(fill="both", expand=True)
 
     def _set_title(self, suffix=""):
-        self.title(config.APP_TITLE + (" — ДЕМО" if config.DEMO else "") + (f" — {suffix}" if suffix else ""))
+        self.title(config.APP_TITLE + (f" — {suffix}" if suffix else ""))
 
     def show_login(self, error=None):
         from ui.login import LoginFrame

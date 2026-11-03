@@ -1,6 +1,6 @@
 """Рабочее место персонала: боковое меню и страницы для любой роли сотрудника.
-Какие пункты меню видны — решает permissions.can (матрица прав). Кнопки ВНУТРИ страниц пока
-управляются прежним staff_services.ROLE_CAPS (полные права только у директора) — см. README."""
+Какие пункты меню видны — решает permissions.can (матрица прав). Кнопки внутри страниц аренд, каталога
+(игры, категории, копии) и турниров тоже по permissions; тарифы пока на прежнем staff_services.ROLE_CAPS."""
 from __future__ import annotations
 
 import tkinter as tk
@@ -9,8 +9,9 @@ from tkinter import messagebox
 import permissions
 from db import DatabaseError
 from ui import theme as T
-from ui.staff_pages import (CopiesPage, DashboardPage, GamesPage, MembersPage, PlansPage, RentalsPage,
-                            StaffListPage, TournamentsPage)
+from ui.catalog_pages import CategoriesPage, CopiesPage, GamesPage
+from ui.staff_pages import (DashboardPage, MembersPage, PlansPage, RentalsPage, StaffListPage,
+                            TournamentsPage)
 from ui.widgets import Btn, draw_die, label
 
 PAD = 24
@@ -27,16 +28,10 @@ class StaffApp(tk.Frame):
            ("УПРАВЛЕНИЕ", [("plans", "Тарифы", "₽", "view_plans"), ("staff", "Персонал", "♚", "view_staff")])]
 
     PAGES = {"dashboard": DashboardPage, "rentals": RentalsPage, "members": MembersPage, "games": GamesPage,
-             "copies": CopiesPage, "tournaments": TournamentsPage, "plans": PlansPage, "staff": StaffListPage}
+             "categories": CategoriesPage, "copies": CopiesPage, "tournaments": TournamentsPage, "plans": PlansPage, "staff": StaffListPage}
 
-    # Пункты меню без готовой формы: по клику — понятное сообщение (форма появится в следующих шагах).
-    STUBS = {"categories": ("Категории игр", "categories_edit",
-                            "Раздел «Категории игр» ещё не реализован.",
-                            "Здесь можно будет добавлять, изменять и удалять категории игр.",
-                            "Здесь будет просмотр категорий игр.")}
-
-    NOTICE = ("Права роли «{role}» подключаются к формам поэтапно: пока кнопки действий "
-              "(выдача, правка, удаление) в разделах не показываются, доступен просмотр.")
+    # Пункты меню без готовой формы: по клику — понятное сообщение. Сейчас таких нет (категории — CategoriesPage).
+    STUBS: dict = {}
 
     def __init__(self, app, db, session):
         super().__init__(app, bg=T.BG)
@@ -81,11 +76,6 @@ class StaffApp(tk.Frame):
 
         self.content = tk.Frame(self, bg=T.BG)
         self.content.pack(side="left", fill="both", expand=True)
-        if session.staff_role != "director":
-            bar = tk.Frame(self.content, bg=T.PANEL)
-            bar.pack(fill="x", padx=PAD, pady=(14, 0))
-            label(bar, self.NOTICE.format(role=permissions.ROLE_TITLES.get(session.staff_role, session.staff_role)),
-                  10, T.MUTED, bg=T.PANEL, justify="left", wraplength=860, anchor="w").pack(fill="x", padx=14, pady=8)
         self.pages = {key: cls(self) for key, cls in self.PAGES.items() if key in self.nav_items}
         self.current = None
         self.navigate(next(k for k in self.nav_items if k in self.pages))

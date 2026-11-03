@@ -3,7 +3,15 @@
 Единственное место, где описано, кто что может. Формы и сервисы спрашивают can(...),
 а не сравнивают роль со строкой.
 
-Правило: не названное в ШАПКЕ — не разрешено. Неизвестное имя действия — ошибка (ValueError),
+Правило: не названное в ШАПКЕ — не разрешено.
+РЕШЕНИЕ ПО АРЕНДАМ (A4, заменяет «свои записи и записи стажёров»): директор и любой менеджер
+(manager, manager_games, manager_tournaments) правят и удаляют ВСЕ записи аренды — чтобы на смене можно
+было закрыть выдачу коллеги. Стажёр только смотрит; любая его запись в БД (выдача, возврат, правка,
+удаление) требует подтверждения логином и паролем директора/менеджера (действие rent_confirm).
+РЕШЕНИЕ ПО ТУРНИРАМ (A6): просмотр турниров и их участников/мест есть у ВСЕХ сотрудников (manager и manager_games —
+«остальные только просмотр»); добавлять, изменять, удалять турниры, записывать участников и назначать места могут
+только manager_tournaments и director (действия tournaments_edit, participants_edit).
+Неизвестное имя действия — ошибка (ValueError),
 а не тихое «нет», чтобы опечатка в форме не превращалась в «кнопка пропала».
 """
 from __future__ import annotations
@@ -26,8 +34,9 @@ ACTIONS: dict[str, str] = {
     "rent_return":     "принять экземпляр (возврат)",
     "rent_create_confirmed": "выдать экземпляр — только с подтверждением логином/паролем другого сотрудника",
     "rent_return_confirmed": "принять экземпляр — только с подтверждением другого сотрудника",
-    "rent_edit_own":   "изменять/удалять записи аренды со своим staff_id",
-    "rent_edit_interns": "изменять/удалять записи аренды, внесённые стажёрами",
+    "rent_edit":       "изменять/удалять ЛЮБЫЕ записи аренды (директор и все менеджеры взаимозаменяемы на смене)",
+    "rent_edit_confirmed": "изменять/удалять записи аренды — только с подтверждением директора или менеджера",
+    "rent_confirm":    "подтверждать логином/паролем операции стажёра (быть «подтверждающим»)",
     # каталог
     "games_edit":      "добавлять/изменять/удалять игры",
     "categories_edit": "добавлять/изменять/удалять категории игр",
@@ -46,10 +55,11 @@ ROLE_TITLES = {"director": "Директор", "manager": "Менеджер", "m
 
 _MANAGER = frozenset({
     "view_dashboard", "view_members", "view_games", "view_categories", "view_copies", "view_rentals",
-    "rent_create", "rent_return", "rent_edit_own", "rent_edit_interns",
+    "view_tournaments",
+    "rent_create", "rent_return", "rent_edit", "rent_confirm",
 })
 _GAMES = frozenset({"games_edit", "categories_edit", "copies_edit", "shelves_edit"})
-_TOURNAMENTS = frozenset({"view_tournaments", "tournaments_edit", "participants_edit"})
+_TOURNAMENTS = frozenset({"tournaments_edit", "participants_edit"})      # просмотр турниров уже в _MANAGER
 
 # manager_games / manager_tournaments / director наследуют manager (объединением множеств).
 ROLE_ACTIONS: dict[str, frozenset[str]] = {
@@ -57,7 +67,7 @@ ROLE_ACTIONS: dict[str, frozenset[str]] = {
     "manager_games": _MANAGER | _GAMES,
     "manager_tournaments": _MANAGER | _TOURNAMENTS,
     "director": _MANAGER | _GAMES | _TOURNAMENTS | {"view_all", "view_plans", "view_staff", "plans_edit"},
-    "intern": frozenset({"view_all", "rent_create_confirmed", "rent_return_confirmed"}),
+    "intern": frozenset({"view_all", "rent_create_confirmed", "rent_return_confirmed", "rent_edit_confirmed"}),
 }
 
 for _role, _acts in ROLE_ACTIONS.items():           # защита от опечаток в самой матрице
@@ -94,18 +104,14 @@ def can(user, action: str) -> bool:
     return action.startswith("view_") and "view_all" in granted
 
 
-def can_edit_rental(user, rental_staff_id: int | None, creator_role: str | None) -> bool:
-    """Можно ли менять/удалять конкретную запись аренды: свою (staff_id) или внесённую стажёром.
-    creator_role — текущая роль сотрудника rental_staff_id в ACCOUNTS (None, если учётки нет)."""
-    me = getattr(user, "staff_id", 0)
-    if can(user, "rent_edit_own") and me and rental_staff_id == me:
-        return True
-    return can(user, "rent_edit_interns") and creator_role == "intern"
+_RENT_OPS = {"create": ("rent_create", "rent_create_confirmed"),
+             "return": ("rent_return", "rent_return_confirmed"),
+             "edit":   ("rent_edit", "rent_edit_confirmed")}      # edit = изменить И удалить запись аренды
 
 
 def rent_mode(user, op: str = "create") -> str | None:
-    """Как пользователь может оформить аренду: 'direct' — сам, 'confirm' — только с подтверждением
-    другого сотрудника (стажёр), None — нельзя. op: 'create' (выдача) или 'return' (приём)."""
-    direct, confirm = {"create": ("rent_create", "rent_create_confirmed"),
-                       "return": ("rent_return", "rent_return_confirmed")}[op]
+    """Как пользователь может выполнить операцию с арендой: 'direct' — сам, 'confirm' — только с
+    подтверждением директора/менеджера (стажёр), None — нельзя.
+    op: 'create' (выдача), 'return' (приём), 'edit' (изменить или удалить запись)."""
+    direct, confirm = _RENT_OPS[op]
     return "direct" if can(user, direct) else "confirm" if can(user, confirm) else None
