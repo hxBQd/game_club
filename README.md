@@ -4,16 +4,29 @@ Python 3.10+, tkinter (встроен в Python), pyodbc. Больше ника�
 
 ## Запуск
 
-1. `pip install pyodbc` и установленный «ODBC Driver 17/18 for SQL Server».
+
+1. открыть SQL Server Management Studio - в нём открыть и выполнить скрипты create_boardgameclub_db_v3_2.sql, потом fill_boardgameclub_data_v3_2_1.sql. пароли задаются прямо в нём (SHA-256 без соли).
 2. В `config.py` проверьте `DB_SERVER` (как в вашей прошлой программе) и `DB_NAME`.
-3. Создайте БД скриптом `create_boardgameclub_db_v3_2.sql` и выполните `fill_boardgameclub_data_v3_2_1.sql`:
-   пароли задаются прямо в нём (SHA-256 без соли).
-4. Тестовые пароли = логин + `123`, например `kim_intern` / `kim_intern123`, `member_17` / `member_17123`.
+3. открыть cmd (командная строка)
+4. перейти в корень проекта, где main.py и requirements.txt
+5. там выполнить
+```
+python -m venv venv
+```
+```
+.\venv\Scripts\activate
+```
+```
+pip install -r .\requirements.txt
+```
+```
+python .\main.py
+```
+6. Тестовые пароли = логин + `123`, например `kim_intern` / `kim_intern123`, `member_17` / `member_17123`.
    Хеш в `password_hash` — SHA-256 в hex, нижний регистр, 64 символа, без соли; в Python это
    `hashlib.sha256(pw.encode('utf-8')).hexdigest()`. Изменить пароль вручную:
    `UPDATE ACCOUNTS SET password_hash = LOWER(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', 'новый_пароль'), 2)) WHERE login = '...'`
    (литерал без `N`, пароль ASCII).
-5. `python main.py`
 
 Тестовые учётные записи персонала (пароль = логин + `123`):
 

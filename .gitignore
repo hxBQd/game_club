@@ -1,3 +1,4 @@
 temp/
 __pycache__/
 all_code_files.out
+venv/
